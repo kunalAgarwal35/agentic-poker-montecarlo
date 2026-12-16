@@ -220,6 +220,27 @@ describe('live presence and duels', () => {
     expect(db.entries.some((e) => e.player_id === B)).toBe(false);
   });
 
+  it("a solo player can't see a question's answer before the duel reveals it", async () => {
+    const s = await setup();
+    await s.checkIn(A, 'Kunal');
+    await s.checkIn(B, 'Ravi');
+    await s.start(A, 'Kunal');
+    await s.checkIn(C, 'Ann', true);
+    const early = await s.ans(C, 'Ann', 0, 10); // countdown
+    expect(early.status).toBe(409);
+    expect((await early.json()).reveal).toBeUndefined();
+    const q0 = T0 + s.T.COUNTDOWN_MS + 1000;
+    at(q0);
+    expect((await s.ans(C, 'Ann', 0, 10)).status).toBe(409); // duel players still thinking
+    await s.checkIn(A, 'Kunal');
+    await s.checkIn(B, 'Ravi');
+    await s.ans(A, 'Kunal', 0, 10);
+    await s.ans(B, 'Ravi', 0, 10); // round 0 revealed
+    const r = await s.ans(C, 'Ann', 0, 10);
+    expect(r.status).toBe(200);
+    expect((await r.json()).reveal.answer).toBe(s.truth(0));
+  });
+
   it('no duel when the challenge ends within 10 minutes', async () => {
     const s = await setup();
     db.challenges[0].expires_at = new Date(T0 + 5 * 60_000).toISOString();
