@@ -4,6 +4,7 @@ import {
   CODE_RE, ensureChallengeSchema, fieldStats, getChallenge, getEntries, publicEntry, rankEntries,
 } from '@/lib/trainerChallenges';
 import { corsHeaders } from '@/lib/trainerCors';
+import { duelClock, maskOpenRound } from '@/lib/trainerDuel';
 
 // GET /api/trainer/challenges/:code?playerId=...
 // Questions (no answers), leaderboard, and -- for the requesting player --
@@ -30,7 +31,9 @@ export async function GET(req: Request, { params }: { params: Promise<{ code: st
       return Response.json({ error: 'This challenge uses questions that are no longer available.' }, { status: 410, headers });
     }
     const questions = found as NonNullable<(typeof found)[number]>[];
-    const entries = rankEntries(await getEntries(code));
+    // A live duel's open round stays hidden, even from those who answered it, until it ends.
+    const clock = c.duel ? duelClock(c.duel, questions.length, Date.now()) : null;
+    const entries = rankEntries(maskOpenRound(await getEntries(code), c.duel, clock));
     let rank = 0;
     const leaderboard = entries.map((e) => publicEntry(e, e.finished ? ++rank : null, e.player_id === playerId));
     const mine = entries.find((e) => e.player_id === playerId);

@@ -4,9 +4,12 @@ import {
   CODE_RE, ensureChallengeSchema, fieldStats, getChallenge, getEntries, parseAnswer, rankEntries, recordAnswer,
 } from '@/lib/trainerChallenges';
 import { corsHeaders } from '@/lib/trainerCors';
+import { duelClock, maskOpenRound } from '@/lib/trainerDuel';
+import { recordDuelAnswer } from '@/lib/trainerLive';
 
 // POST /api/trainer/challenges/:code/answer
 //   { playerId, name, index, guess, ms } -> { points, total, finished, reveal, field, rank?, of? }
+//   In a running live duel -> { locked, answered }; the reveal comes with the round's end.
 // Scored here against the server's copy of the answer.
 export const runtime = 'nodejs';
 
@@ -31,13 +34,17 @@ export async function POST(req: Request, { params }: { params: Promise<{ code: s
     await ensureChallengeSchema();
     const c = await getChallenge(code);
     if (!c) return Response.json({ error: 'not found' }, { status: 404, headers });
+    // Duel answers count until the round ends, even if the challenge expires mid-duel.
+    const duel = await recordDuelAnswer(c, input, Date.now());
+    if (duel) return Response.json('error' in duel ? { error: duel.error } : duel, { status: 'error' in duel ? duel.status : 200, headers });
     if (new Date(c.expires_at).getTime() < Date.now()) {
       return Response.json({ error: 'This challenge has ended.' }, { status: 410, headers });
     }
     const r = await recordAnswer(c, input);
     if ('error' in r) return Response.json({ error: r.error }, { status: r.status, headers });
     const q = bank().byId.get(c.question_ids[input.index])!;
-    const entries = rankEntries(await getEntries(code));
+    const clock = c.duel ? duelClock(c.duel, c.question_ids.length, Date.now()) : null;
+    const entries = rankEntries(maskOpenRound(await getEntries(code), c.duel, clock));
     let rank: number | null = null;
     if (r.entry.finished) {
       const finished = entries.filter((e) => e.finished);

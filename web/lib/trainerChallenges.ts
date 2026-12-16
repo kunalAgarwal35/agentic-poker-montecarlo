@@ -1,5 +1,6 @@
 import { getSql } from '@/lib/db';
 import { bank, GAMES, MODES, score, type Game, type Mode } from '@/lib/trainerBank';
+import type { Duel } from '@/lib/trainerDuel';
 
 // PLO Trainer challenges: one shared set of questions behind a short code,
 // played by anyone with the link, ranked on a small friends' leaderboard.
@@ -8,7 +9,7 @@ export const CODE_ALPHABET = '23456789ABCDEFGHJKMNPQRSTUVWXYZ'; // no 0/O, 1/I/L
 export const CODE_RE = /^[23456789ABCDEFGHJKMNPQRSTUVWXYZ]{6}$/;
 export const LENGTHS = [5, 10] as const;
 export const CHALLENGE_DAYS = 7;
-const PLAYER_RE = /^[A-Za-z0-9-]{8,64}$/;
+export const PLAYER_RE = /^[A-Za-z0-9-]{8,64}$/;
 
 export function newCode(rand: () => number = Math.random): string {
   let s = '';
@@ -23,7 +24,8 @@ export function cleanName(raw: unknown): string | null {
   return s.length ? s : null;
 }
 
-export type CreateInput = { mode: Mode | 'mixed'; game: Game | 'mixed'; length: number; name: string; playerId: string };
+/** rematchOf: the challenge whose finished duel this one is a rematch of. */
+export type CreateInput = { mode: Mode | 'mixed'; game: Game | 'mixed'; length: number; name: string; playerId: string; rematchOf?: string };
 
 export function parseCreate(raw: unknown): CreateInput | { error: string } {
   const b = (raw && typeof raw === 'object' ? raw : {}) as Record<string, unknown>;
@@ -35,7 +37,8 @@ export function parseCreate(raw: unknown): CreateInput | { error: string } {
   const name = cleanName(b.name);
   if (!name) return { error: 'name is required' };
   if (typeof b.playerId !== 'string' || !PLAYER_RE.test(b.playerId)) return { error: 'invalid playerId' };
-  return { mode, game, length: b.length as number, name, playerId: b.playerId };
+  const rematchOf = typeof b.rematchOf === 'string' && CODE_RE.test(b.rematchOf) ? { rematchOf: b.rematchOf } : {};
+  return { mode, game, length: b.length as number, name, playerId: b.playerId, ...rematchOf };
 }
 
 export type AnswerInput = { playerId: string; name: string; index: number; guess: number; ms: number };
@@ -62,9 +65,12 @@ export type Challenge = {
   creator_id: string;
   created_at: string;
   expires_at: string;
+  /** The current (or last) live duel on this link. */
+  duel?: Duel | null;
 };
 
-export type AnswerRecord = { i: number; guess: number; points: number; ms: number };
+/** A duel round the player missed has guess null and missed true; duel answers carry `at` (server ms). */
+export type AnswerRecord = { i: number; guess: number | null; points: number; ms: number; at?: number; missed?: boolean };
 
 export type Entry = {
   player_id: string;
@@ -74,6 +80,8 @@ export type Entry = {
   ms: number;
   finished: boolean;
   updated_at: string;
+  /** Played in a live duel. */
+  live?: boolean;
 };
 
 let ready = false;
@@ -104,6 +112,18 @@ export async function ensureChallengeSchema() {
       ms BIGINT NOT NULL DEFAULT 0,
       finished BOOLEAN NOT NULL DEFAULT false,
       updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+      PRIMARY KEY (code, player_id)
+    )
+  `;
+  await db`ALTER TABLE trainer_challenges ADD COLUMN IF NOT EXISTS duel JSONB`;
+  await db`ALTER TABLE trainer_challenge_entries ADD COLUMN IF NOT EXISTS live BOOLEAN NOT NULL DEFAULT false`;
+  await db`
+    CREATE TABLE IF NOT EXISTS trainer_presence (
+      code TEXT NOT NULL,
+      player_id TEXT NOT NULL,
+      name TEXT NOT NULL DEFAULT '',
+      solo BOOLEAN NOT NULL DEFAULT false,
+      seen_at TIMESTAMPTZ NOT NULL DEFAULT now(),
       PRIMARY KEY (code, player_id)
     )
   `;
@@ -138,7 +158,7 @@ export async function createChallenge(input: CreateInput, ids: string[], ip: str
 export async function getChallenge(code: string): Promise<Challenge | null> {
   const db = getSql();
   const rows = (await db`
-    SELECT code, mode, game, question_ids, creator_name, creator_id, created_at, expires_at
+    SELECT code, mode, game, question_ids, creator_name, creator_id, created_at, expires_at, duel
     FROM trainer_challenges WHERE code = ${code}
   `) as Challenge[];
   return rows[0] ?? null;
@@ -147,7 +167,7 @@ export async function getChallenge(code: string): Promise<Challenge | null> {
 export async function getEntries(code: string): Promise<Entry[]> {
   const db = getSql();
   return (await db`
-    SELECT player_id, name, answers, total, ms, finished, updated_at
+    SELECT player_id, name, answers, total, ms, finished, updated_at, live
     FROM trainer_challenge_entries WHERE code = ${code}
   `) as Entry[];
 }
@@ -208,7 +228,7 @@ export function fieldStats(entries: Entry[], index: number, exceptPlayer?: strin
   const guesses = entries
     .filter((e) => e.player_id !== exceptPlayer)
     .map((e) => e.answers.find((a) => a.i === index))
-    .filter((a): a is AnswerRecord => !!a);
+    .filter((a): a is AnswerRecord & { guess: number } => !!a && a.guess !== null); // missed duel rounds don't count
   if (!guesses.length) return { count: 0 };
   const avg = (xs: number[]) => xs.reduce((s, x) => s + x, 0) / xs.length;
   return {
@@ -230,5 +250,6 @@ export function publicEntry(e: Entry, rank: number | null, you: boolean) {
     answered: e.answers.length,
     finished: e.finished,
     grid: e.answers.map((a) => a.points),
+    live: !!e.live,
   };
 }

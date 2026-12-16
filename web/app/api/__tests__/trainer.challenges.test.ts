@@ -10,7 +10,7 @@ const db = { challenges: [] as Row[], entries: [] as Row[] };
 
 function fake(strings: TemplateStringsArray, ...v: unknown[]) {
   const sql = strings.join('?').replace(/\s+/g, ' ');
-  if (sql.startsWith(' CREATE') || sql.startsWith('CREATE')) return Promise.resolve([]);
+  if (sql.startsWith(' CREATE') || sql.startsWith('CREATE') || sql.startsWith('ALTER')) return Promise.resolve([]);
   if (sql.includes('count(*)::int AS n FROM trainer_challenges')) return Promise.resolve([{ n: 0 }]);
   if (sql.includes('INSERT INTO trainer_challenges')) {
     const [code, mode, game, ids, name, id, ip, days] = v as [string, string, string, string, string, string, string, number];
